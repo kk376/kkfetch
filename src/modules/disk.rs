@@ -192,7 +192,9 @@ const IGNORED_FS_TYPES: &[&str] = &[
 const IGNORED_MOUNT_PREFIXES: &[&str] = &[
     "/mnt/wsl",
     "/mnt/wslg",
-    "/usr/lib/wsl/drivers",
+    "/usr/lib/wsl",
+    "/usr/lib/modules",
+    "/lib/modules",
     "/init",
     "/dev",
     "/run",
@@ -228,6 +230,24 @@ const IGNORED_MOUNT_PREFIXES: &[&str] = &[
     "/config",
     "/linkerconfig",
 ];
+
+/// Returns true for virtual, container, or WSL internal mounts hidden from disk listings.
+#[cfg(any(not(windows), test))]
+fn is_ignored_mount_point(mount_point: &str) -> bool {
+    if mount_point == "/usr/src/linux-headers"
+        || mount_point.starts_with("/usr/src/linux-headers/")
+        || mount_point.starts_with("/usr/src/linux-headers-")
+    {
+        return true;
+    }
+
+    IGNORED_MOUNT_PREFIXES.iter().any(|prefix| {
+        mount_point == *prefix
+            || mount_point
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartitionEntry {
@@ -422,10 +442,7 @@ where
         }
 
         // Ignore container overlays, flatpak sandboxes, and WSL internal virtual mounts
-        if IGNORED_MOUNT_PREFIXES
-            .iter()
-            .any(|prefix| mount_point.starts_with(prefix))
-        {
+        if is_ignored_mount_point(mount_point) {
             continue;
         }
 
@@ -754,10 +771,7 @@ mod tests {
                 if IGNORED_FS_TYPES.contains(&fs) {
                     return None;
                 }
-                if IGNORED_MOUNT_PREFIXES
-                    .iter()
-                    .any(|prefix| mp.starts_with(prefix))
-                {
+                if is_ignored_mount_point(mp) {
                     return None;
                 }
                 Some(mp)
@@ -853,5 +867,51 @@ overlay /var/lib/waydroid/rootfs overlay ro 0 0
         let disks = get_all_disks_with_usage(sample, false, mock_usage);
         let mount_points: Vec<&str> = disks.iter().map(|d| d.mount_point.as_str()).collect();
         assert_eq!(mount_points, vec!["/", "/mnt/Backup"]);
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn test_wsl_internal_mounts_filtered() {
+        let sample = "\
+/dev/sdd / ext4 rw,relatime 0 0
+/dev/sdb /usr/src/linux-headers-6.18.58.1-microsoft-standard-WSL2 ext4 ro,relatime 0 0
+/dev/sdc /usr/src/linux-headers/6.18.58.1 ext4 ro 0 0
+/dev/sde /usr/lib/modules/6.18.58.1-microsoft-standard-WSL2 ext4 ro 0 0
+/dev/sdf /lib/modules/6.18.58.1-microsoft-standard-WSL2 ext4 ro 0 0
+none /usr/lib/modules/6.18.58.1-microsoft-standard-WSL2 overlay rw 0 0
+drivers /usr/lib/wsl/drivers 9p ro 0 0
+none /usr/lib/wsl/lib overlay rw 0 0
+/dev/sdd /mnt/wslg/distro ext4 ro 0 0
+C:\\134 /mnt/c 9p rw,noatime 0 0
+F:\\134 /mnt/f 9p rw,noatime 0 0
+/dev/sdg /mnt/wsl_backup ext4 rw 0 0
+/dev/sdh /devtools ext4 rw 0 0
+/dev/sdi /usr/src/projects ext4 rw 0 0
+";
+        let mock_usage = |_path: &str| {
+            Some(DiskUsage {
+                total_bytes: 100 * 1024 * 1024 * 1024,
+                used_bytes: 20 * 1024 * 1024 * 1024,
+                free_bytes: 80 * 1024 * 1024 * 1024,
+                percentage: 20,
+            })
+        };
+
+        for all_disks in [false, true] {
+            let disks = get_all_disks_with_usage(sample, all_disks, mock_usage);
+            let display_names: Vec<&str> = disks.iter().map(|d| d.display_name.as_str()).collect();
+            assert_eq!(
+                display_names,
+                vec![
+                    "/",
+                    "/devtools",
+                    "/mnt/wsl_backup",
+                    "/usr/src/projects",
+                    "C",
+                    "F",
+                ],
+                "failed for all_disks={all_disks}"
+            );
+        }
     }
 }
