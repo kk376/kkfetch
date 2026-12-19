@@ -63,6 +63,17 @@ fn test_fixture_fedora_40() {
 }
 
 #[test]
+fn test_fixture_fedora_45_wsl() {
+    let content = include_str!("fixtures/os_release/fedora_45_wsl.txt");
+    let info = parse_os_release(content);
+    assert_eq!(info.display_name, "Fedora Linux 45 (WSL)");
+    assert_eq!(info.distro_id, "fedora");
+    assert!(info.distro_like.is_empty());
+    let logo = match_logo(None, &info.distro_id, &info.distro_like).unwrap();
+    assert_eq!(logo.name, "fedora");
+}
+
+#[test]
 fn test_fixture_rhel_9() {
     let content = include_str!("fixtures/os_release/rhel_9.txt");
     let info = parse_os_release(content);
