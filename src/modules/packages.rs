@@ -247,16 +247,18 @@ pub fn count_rpm_from_paths(db_paths: &[&str]) -> Option<usize> {
         }
 
         // Fallback 2: query rpm -qa once and persist to cache
-        if let Ok(output) = crate::modules::system_command("rpm").arg("-qa").output() {
-            if output.status.success() {
-                let count = count_newline_entries(&output.stdout);
-                if count > 0 {
-                    crate::cache::write_cache(
-                        crate::cache::CacheScope::Persistent,
-                        "rpm_v1.cache",
-                        &format!("{} {}", mtime_sec, count),
-                    );
-                    return Some(count);
+        if let Some(mut cmd) = crate::modules::command_if_available("rpm") {
+            if let Ok(output) = cmd.arg("-qa").output() {
+                if output.status.success() {
+                    let count = count_newline_entries(&output.stdout);
+                    if count > 0 {
+                        crate::cache::write_cache(
+                            crate::cache::CacheScope::Persistent,
+                            "rpm_v1.cache",
+                            &format!("{} {}", mtime_sec, count),
+                        );
+                        return Some(count);
+                    }
                 }
             }
         }

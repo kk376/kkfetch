@@ -455,26 +455,28 @@ fn probe_terminal_cli_version_uncached(term_name: &str) -> Option<String> {
     }
 
     // 2. Cache miss: execute subprocess once and persist
-    if let Ok(output) = crate::modules::system_command(binary).args(args).output() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let ver = if let Some(v) = extract_terminal_version_from_output(&stdout) {
-            Some(v)
-        } else {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            extract_terminal_version_from_output(&stderr)
-        };
+    if let Some(mut cmd) = crate::modules::command_if_available(binary) {
+        if let Ok(output) = cmd.args(args).output() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let ver = if let Some(v) = extract_terminal_version_from_output(&stdout) {
+                Some(v)
+            } else {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                extract_terminal_version_from_output(&stderr)
+            };
 
-        if let Some(ref version_str) = ver {
-            if let Some(current_mtime) = bin_mtime {
-                crate::cache::write_cache(
-                    crate::cache::CacheScope::PersistentOrRuntime,
-                    &cache_name,
-                    &format!("{}|{}", current_mtime, version_str),
-                );
+            if let Some(ref version_str) = ver {
+                if let Some(current_mtime) = bin_mtime {
+                    crate::cache::write_cache(
+                        crate::cache::CacheScope::PersistentOrRuntime,
+                        &cache_name,
+                        &format!("{}|{}", current_mtime, version_str),
+                    );
+                }
             }
-        }
 
-        return ver;
+            return ver;
+        }
     }
     None
 }
@@ -1118,10 +1120,12 @@ fn probe_ptyxis_font(home_path: &std::path::Path) -> Option<String> {
     }
 
     // 3. Fallback: dconf / gsettings subprocess if direct binary parse missed
-    let raw = crate::modules::system_command("dconf")
-        .args(["read", "/org/gnome/Ptyxis/font-name"])
-        .output()
-        .ok()
+    let raw = crate::modules::command_if_available("dconf")
+        .and_then(|mut c| {
+            c.args(["read", "/org/gnome/Ptyxis/font-name"])
+                .output()
+                .ok()
+        })
         .and_then(|out| {
             if out.status.success() {
                 let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1132,7 +1136,7 @@ fn probe_ptyxis_font(home_path: &std::path::Path) -> Option<String> {
             None
         })
         .or_else(|| {
-            let out = crate::modules::system_command("dconf")
+            let out = crate::modules::command_if_available("dconf")?
                 .args(["read", "/org/gnome/desktop/interface/monospace-font-name"])
                 .output()
                 .ok()?;
@@ -1145,7 +1149,7 @@ fn probe_ptyxis_font(home_path: &std::path::Path) -> Option<String> {
             None
         })
         .or_else(|| {
-            let out = crate::modules::system_command("gsettings")
+            let out = crate::modules::command_if_available("gsettings")?
                 .args(["get", "org.gnome.Ptyxis", "font-name"])
                 .output()
                 .ok()?;
@@ -1291,10 +1295,12 @@ fn probe_xfce_font(home_path: &std::path::Path) -> Option<String> {
 
 #[cfg(not(windows))]
 fn probe_gnome_console_font(_home_path: &std::path::Path) -> Option<String> {
-    let raw = crate::modules::system_command("dconf")
-        .args(["read", "/org/gnome/Console/custom-font"])
-        .output()
-        .ok()
+    let raw = crate::modules::command_if_available("dconf")
+        .and_then(|mut c| {
+            c.args(["read", "/org/gnome/Console/custom-font"])
+                .output()
+                .ok()
+        })
         .and_then(|out| {
             if out.status.success() {
                 let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1305,7 +1311,7 @@ fn probe_gnome_console_font(_home_path: &std::path::Path) -> Option<String> {
             None
         })
         .or_else(|| {
-            let out = crate::modules::system_command("dconf")
+            let out = crate::modules::command_if_available("dconf")?
                 .args(["read", "/org/gnome/desktop/interface/monospace-font-name"])
                 .output()
                 .ok()?;

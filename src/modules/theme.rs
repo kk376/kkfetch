@@ -192,109 +192,187 @@ fn extract_xml_property_value(line: &str) -> Option<String> {
     None
 }
 
-/// Attempts to query GSettings for GNOME/GTK theme and icon properties.
 #[cfg(not(windows))]
-fn query_gsettings_theme() -> ThemeInfo {
+fn parse_gsettings_value(raw: &str) -> Option<String> {
+    let val = raw.trim().trim_matches('\'').trim_matches('"');
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_string())
+    }
+}
+
+#[cfg(not(windows))]
+fn query_gsettings_theme_with<F>(mut run_cmd: F) -> ThemeInfo
+where
+    F: FnMut(&str, &[&str]) -> Option<String>,
+{
     let mut info = ThemeInfo {
         source: Some(ThemeSource::GSettings),
         ..Default::default()
     };
 
-    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none()
-        && std::env::var_os("DISPLAY").is_none()
-        && std::env::var_os("WAYLAND_DISPLAY").is_none()
-    {
+    // Fast path: Query all interface properties in a single dconf dump call (12ms) instead of separate gsettings calls.
+    if let Some(text) = run_cmd("dconf", &["dump", "/org/gnome/desktop/interface/"]) {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let k = k.trim();
+                let v = v.trim().trim_matches('\'').trim_matches('"');
+                match k {
+                    "gtk-theme" => info.theme = Some(v.to_string()),
+                    "icon-theme" => info.icon_theme = Some(v.to_string()),
+                    "font-name" => info.font = Some(v.to_string()),
+                    "cursor-theme" => info.cursor = Some(v.to_string()),
+                    "cursor-size" => {
+                        if let Ok(s) = v.parse::<u32>() {
+                            info.cursor_size = Some(s);
+                        }
+                    }
+                    "color-scheme" if v.to_ascii_lowercase().contains("dark") => {
+                        info.dark_mode = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if info.theme.is_some() || info.icon_theme.is_some() || info.dark_mode {
+            if info.theme.is_none() {
+                info.theme = Some("Adwaita".to_string());
+            }
+            if info.icon_theme.is_none() {
+                info.icon_theme = Some("Adwaita".to_string());
+            }
+            if info.cursor.is_none() {
+                info.cursor = Some("Adwaita".to_string());
+                if info.cursor_size.is_none() {
+                    info.cursor_size = Some(24);
+                }
+            }
+            return info;
+        }
+    }
+
+    // Fallback: query gtk-theme first; if the schema/command fails, bail early instead of spawning 5 more doomed calls.
+    let Some(first_raw) = run_cmd(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "gtk-theme"],
+    ) else {
         return info;
-    }
-
-    // Fast path: Query all interface properties in a single dconf dump call (12ms) instead of 3 separate gsettings calls (36ms)
-    if let Ok(output) = crate::modules::system_command("dconf")
-        .args(["dump", "/org/gnome/desktop/interface/"])
-        .output()
-    {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            for line in text.lines() {
-                let trimmed = line.trim();
-                if let Some((k, v)) = trimmed.split_once('=') {
-                    let k = k.trim();
-                    let v = v.trim().trim_matches('\'').trim_matches('"');
-                    match k {
-                        "gtk-theme" => info.theme = Some(v.to_string()),
-                        "icon-theme" => info.icon_theme = Some(v.to_string()),
-                        "font-name" => info.font = Some(v.to_string()),
-                        "cursor-theme" => info.cursor = Some(v.to_string()),
-                        "cursor-size" => {
-                            if let Ok(s) = v.parse::<u32>() {
-                                info.cursor_size = Some(s);
-                            }
-                        }
-                        "color-scheme" if v.to_ascii_lowercase().contains("dark") => {
-                            info.dark_mode = true;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            if info.theme.is_some() || info.icon_theme.is_some() || info.dark_mode {
-                if info.theme.is_none() {
-                    info.theme = Some("Adwaita".to_string());
-                }
-                if info.icon_theme.is_none() {
-                    info.icon_theme = Some("Adwaita".to_string());
-                }
-                if info.cursor.is_none() {
-                    info.cursor = Some("Adwaita".to_string());
-                    if info.cursor_size.is_none() {
-                        info.cursor_size = Some(24);
-                    }
-                }
-                return info;
-            }
-        }
-    }
-
-    // Fallback: Individual GSettings queries
-    let get_gsettings_prop = |key: &str| -> Option<String> {
-        let output = crate::modules::system_command("gsettings")
-            .args(["get", "org.gnome.desktop.interface", key])
-            .output()
-            .ok()?;
-        if output.status.success() {
-            let val = String::from_utf8_lossy(&output.stdout)
-                .trim()
-                .trim_matches('\'')
-                .trim_matches('"')
-                .to_string();
-            if !val.is_empty() {
-                return Some(val);
-            }
-        }
-        None
     };
-
-    if let Some(t) = get_gsettings_prop("gtk-theme") {
+    if let Some(t) = parse_gsettings_value(&first_raw) {
         info.theme = Some(t);
     }
-    if let Some(i) = get_gsettings_prop("icon-theme") {
-        info.icon_theme = Some(i);
-    }
-    if let Some(f) = get_gsettings_prop("font-name") {
-        info.font = Some(f);
-    }
-    if let Some(c) = get_gsettings_prop("cursor-theme") {
-        info.cursor = Some(c);
-    }
-    if let Some(s) = get_gsettings_prop("cursor-size").and_then(|s| s.parse::<u32>().ok()) {
-        info.cursor_size = Some(s);
-    }
-    if let Some(cs) = get_gsettings_prop("color-scheme") {
-        if cs.to_ascii_lowercase().contains("dark") {
-            info.dark_mode = true;
+
+    for key in [
+        "icon-theme",
+        "font-name",
+        "cursor-theme",
+        "cursor-size",
+        "color-scheme",
+    ] {
+        let Some(raw) = run_cmd("gsettings", &["get", "org.gnome.desktop.interface", key]) else {
+            break;
+        };
+        let Some(val) = parse_gsettings_value(&raw) else {
+            continue;
+        };
+        match key {
+            "icon-theme" => info.icon_theme = Some(val),
+            "font-name" => info.font = Some(val),
+            "cursor-theme" => info.cursor = Some(val),
+            "cursor-size" => {
+                if let Ok(s) = val.parse::<u32>() {
+                    info.cursor_size = Some(s);
+                }
+            }
+            "color-scheme" if val.to_ascii_lowercase().contains("dark") => {
+                info.dark_mode = true;
+            }
+            _ => {}
         }
     }
 
     info
+}
+
+/// Attempts to query GSettings for GNOME/GTK theme and icon properties.
+#[cfg(not(windows))]
+fn query_gsettings_theme() -> ThemeInfo {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none()
+        && std::env::var_os("DISPLAY").is_none()
+        && std::env::var_os("WAYLAND_DISPLAY").is_none()
+    {
+        return ThemeInfo {
+            source: Some(ThemeSource::GSettings),
+            ..Default::default()
+        };
+    }
+
+    query_gsettings_theme_with(|cmd, args| {
+        let output = crate::modules::command_if_available(cmd)?
+            .args(args)
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    })
+}
+
+#[cfg(not(windows))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NegativeThemeKey {
+    desktop: String,
+    has_display: bool,
+    has_dbus: bool,
+    config_dir: String,
+}
+
+#[cfg(not(windows))]
+const THEME_NEGATIVE_CACHE_FILE: &str = "theme_none_v1.cache";
+#[cfg(not(windows))]
+const THEME_NEGATIVE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[cfg(not(windows))]
+fn read_negative_theme_cache_in_dir(
+    dir: &Path,
+    key: &NegativeThemeKey,
+    ttl: std::time::Duration,
+) -> bool {
+    let Some((content, modified)) = crate::cache::read_cache_in_dir(dir, THEME_NEGATIVE_CACHE_FILE)
+    else {
+        return false;
+    };
+    let Ok(age) = modified.elapsed() else {
+        return false;
+    };
+    if age > ttl {
+        return false;
+    }
+
+    let parts: Vec<&str> = content.trim_end_matches('\n').split('\n').collect();
+    if parts.len() != 4 {
+        return false;
+    }
+
+    parts[0] == key.desktop
+        && parts[1] == if key.has_display { "1" } else { "0" }
+        && parts[2] == if key.has_dbus { "1" } else { "0" }
+        && parts[3] == key.config_dir
+}
+
+#[cfg(not(windows))]
+fn write_negative_theme_cache_in_dir(dir: &Path, key: &NegativeThemeKey) -> bool {
+    let payload = format!(
+        "{}\n{}\n{}\n{}\n",
+        key.desktop,
+        u8::from(key.has_display),
+        u8::from(key.has_dbus),
+        key.config_dir
+    );
+    crate::cache::write_cache_in_dir(dir, THEME_NEGATIVE_CACHE_FILE, &payload)
 }
 
 #[cfg(not(windows))]
@@ -423,6 +501,29 @@ fn detect_theme_info_uncached() -> Option<ThemeInfo> {
     }
 
     let config_dir = get_config_dir();
+    let gtk_theme_env = std::env::var("GTK_THEME").ok().filter(|t| !t.is_empty());
+    let negative_key = NegativeThemeKey {
+        desktop: current_desktop.clone(),
+        has_display: std::env::var_os("DISPLAY").is_some()
+            || std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        has_dbus: std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some(),
+        config_dir: config_dir.to_string_lossy().into_owned(),
+    };
+
+    if gtk_theme_env.is_none() && env_cursor_theme.is_none() && env_cursor_size.is_none() {
+        if let Some(runtime_dir) =
+            crate::cache::resolve_cache_dir(crate::cache::CacheScope::Runtime)
+        {
+            if read_negative_theme_cache_in_dir(
+                &runtime_dir,
+                &negative_key,
+                THEME_NEGATIVE_CACHE_TTL,
+            ) {
+                return None;
+            }
+        }
+    }
+
     let mut resolved: Option<ThemeInfo> = None;
 
     let is_kde = current_desktop.contains("kde") || current_desktop.contains("plasma");
@@ -487,14 +588,12 @@ fn detect_theme_info_uncached() -> Option<ThemeInfo> {
 
     // 6. Environment variable fallbacks
     if resolved.is_none() {
-        if let Ok(theme) = std::env::var("GTK_THEME") {
-            if !theme.is_empty() {
-                resolved = Some(ThemeInfo {
-                    theme: Some(theme),
-                    source: Some(ThemeSource::Env),
-                    ..Default::default()
-                });
-            }
+        if let Some(theme) = gtk_theme_env {
+            resolved = Some(ThemeInfo {
+                theme: Some(theme),
+                source: Some(ThemeSource::Env),
+                ..Default::default()
+            });
         }
     }
 
@@ -545,6 +644,10 @@ fn detect_theme_info_uncached() -> Option<ThemeInfo> {
             "theme_v2.cache",
             &serialized,
         );
+    } else if let Some(runtime_dir) =
+        crate::cache::resolve_cache_dir(crate::cache::CacheScope::Runtime)
+    {
+        write_negative_theme_cache_in_dir(&runtime_dir, &negative_key);
     }
 
     resolved
@@ -859,5 +962,71 @@ gtk-cursor-theme-size=28
             format_cursor_value(&info).as_deref(),
             Some("Bibata-Modern-Classic (28px) [GTK]")
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn test_query_gsettings_bails_early_on_failure_and_parses_success() {
+        let mut calls = 0usize;
+        let failed = query_gsettings_theme_with(|_cmd, _args| {
+            calls += 1;
+            None
+        });
+        assert_eq!(calls, 2); // 1x dconf probe + 1x gsettings probe, NOT 6 gsettings probes
+        assert!(failed.theme.is_none());
+
+        let ok = query_gsettings_theme_with(|cmd, args| {
+            if cmd == "dconf" {
+                return None;
+            }
+            match args.get(2).copied() {
+                Some("gtk-theme") => Some("'Adwaita'".to_string()),
+                Some("icon-theme") => Some("'Papirus'".to_string()),
+                Some("color-scheme") => Some("'prefer-dark'".to_string()),
+                _ => Some(String::new()),
+            }
+        });
+        assert_eq!(ok.theme.as_deref(), Some("Adwaita"));
+        assert_eq!(ok.icon_theme.as_deref(), Some("Papirus"));
+        assert!(ok.dark_mode);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn test_negative_theme_cache_respects_context_and_ttl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = NegativeThemeKey {
+            desktop: String::new(),
+            has_display: true,
+            has_dbus: false,
+            config_dir: "/home/u/.config".to_string(),
+        };
+
+        assert!(!read_negative_theme_cache_in_dir(
+            tmp.path(),
+            &ctx,
+            std::time::Duration::from_secs(60)
+        ));
+        assert!(write_negative_theme_cache_in_dir(tmp.path(), &ctx));
+        assert!(read_negative_theme_cache_in_dir(
+            tmp.path(),
+            &ctx,
+            std::time::Duration::from_secs(60)
+        ));
+
+        let changed_dbus = NegativeThemeKey {
+            has_dbus: true,
+            ..ctx.clone()
+        };
+        assert!(!read_negative_theme_cache_in_dir(
+            tmp.path(),
+            &changed_dbus,
+            std::time::Duration::from_secs(60)
+        ));
+        assert!(!read_negative_theme_cache_in_dir(
+            tmp.path(),
+            &ctx,
+            std::time::Duration::ZERO
+        ));
     }
 }

@@ -396,15 +396,15 @@ pub fn detect_wsl_version() -> Option<String> {
         }
     }
 
-    for cmd in &[
-        "wsl.exe",
+    for cmd_path in &[
         "/mnt/c/Windows/System32/wsl.exe",
         "/mnt/c/Program Files/WSL/wsl.exe",
+        "wsl.exe",
     ] {
-        if let Ok(output) = crate::modules::system_command(cmd)
-            .arg("--version")
-            .output()
-        {
+        let Some(mut cmd) = crate::modules::command_if_available(cmd_path) else {
+            continue;
+        };
+        if let Ok(output) = cmd.arg("--version").output() {
             if output.status.success() {
                 let text = decode_utf16le_or_utf8(&output.stdout);
                 if let Some(ver) = parse_wsl_version_output(&text) {
@@ -435,10 +435,7 @@ pub fn detect_host() -> Option<String> {
         .ok()
         .map(|s| s.trim().to_string());
 
-    let is_wsl = fs::read_to_string("/proc/version")
-        .map(|v| v.contains("microsoft") || v.contains("WSL"))
-        .unwrap_or(false)
-        || std::env::var_os("WSL_DISTRO_NAME").is_some();
+    let is_wsl = crate::modules::is_wsl();
 
     let wsl_suffix = if is_wsl {
         if let Some(wsl_ver) = detect_wsl_version() {
