@@ -342,14 +342,13 @@ pub fn detect_display_scale(connector: Option<&str>) -> Option<f64> {
             }
         }
 
-        if let Ok(output) = crate::modules::system_command("hyprctl")
-            .args(["-j", "monitors"])
-            .output()
-        {
-            if output.status.success() {
-                let text = String::from_utf8_lossy(&output.stdout);
-                if let Some(scale) = parse_hyprctl_scale(&text, connector) {
-                    return Some(scale);
+        if let Some(mut cmd) = crate::modules::command_if_available("hyprctl") {
+            if let Ok(output) = cmd.args(["-j", "monitors"]).output() {
+                if output.status.success() {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    if let Some(scale) = parse_hyprctl_scale(&text, connector) {
+                        return Some(scale);
+                    }
                 }
             }
         }
@@ -365,14 +364,13 @@ pub fn detect_display_scale(connector: Option<&str>) -> Option<f64> {
             }
         }
 
-        if let Ok(output) = crate::modules::system_command("swaymsg")
-            .args(["-t", "get_outputs", "-r"])
-            .output()
-        {
-            if output.status.success() {
-                let text = String::from_utf8_lossy(&output.stdout);
-                if let Some(scale) = parse_hyprctl_scale(&text, connector) {
-                    return Some(scale);
+        if let Some(mut cmd) = crate::modules::command_if_available("swaymsg") {
+            if let Ok(output) = cmd.args(["-t", "get_outputs", "-r"]).output() {
+                if output.status.success() {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    if let Some(scale) = parse_hyprctl_scale(&text, connector) {
+                        return Some(scale);
+                    }
                 }
             }
         }
@@ -423,14 +421,13 @@ pub fn detect_display_scale(connector: Option<&str>) -> Option<f64> {
 
     // 5. X11: query xrdb for Xft.dpi when in X11 session
     if std::env::var_os("DISPLAY").is_some() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        if let Ok(output) = crate::modules::system_command("xrdb")
-            .arg("-query")
-            .output()
-        {
-            if output.status.success() {
-                let text = String::from_utf8_lossy(&output.stdout);
-                if let Some(scale) = parse_xrdb_scale(&text) {
-                    return Some(scale);
+        if let Some(mut cmd) = crate::modules::command_if_available("xrdb") {
+            if let Ok(output) = cmd.arg("-query").output() {
+                if output.status.success() {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    if let Some(scale) = parse_xrdb_scale(&text) {
+                        return Some(scale);
+                    }
                 }
             }
         }
@@ -848,22 +845,26 @@ pub fn detect_displays() -> Vec<DisplayInfo> {
 
     // 4. Fallback: Query xrandr or wlr-randr if graphical display session is active and DRM sysfs is unavailable
     if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        if let Ok(output) = crate::modules::system_command("xrandr").output() {
-            if output.status.success() {
-                let text = String::from_utf8_lossy(&output.stdout);
-                if let Some(mut info) = parse_xrandr_output(&text) {
-                    info.scale = detect_display_scale(None);
-                    return vec![info];
+        if let Some(mut cmd) = crate::modules::command_if_available("xrandr") {
+            if let Ok(output) = cmd.output() {
+                if output.status.success() {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    if let Some(mut info) = parse_xrandr_output(&text) {
+                        info.scale = detect_display_scale(None);
+                        return vec![info];
+                    }
                 }
             }
         }
 
-        if let Ok(output) = crate::modules::system_command("wlr-randr").output() {
-            if output.status.success() {
-                let text = String::from_utf8_lossy(&output.stdout);
-                if let Some(mut info) = parse_wlr_randr_output(&text) {
-                    info.scale = detect_display_scale(None);
-                    return vec![info];
+        if let Some(mut cmd) = crate::modules::command_if_available("wlr-randr") {
+            if let Ok(output) = cmd.output() {
+                if output.status.success() {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    if let Some(mut info) = parse_wlr_randr_output(&text) {
+                        info.scale = detect_display_scale(None);
+                        return vec![info];
+                    }
                 }
             }
         }

@@ -611,11 +611,7 @@ pub fn parse_lspci_mm_output(text: &str) -> Vec<String> {
 
 /// Returns true if running inside Windows Subsystem for Linux (WSL2).
 pub fn is_wsl() -> bool {
-    fs::read_to_string("/proc/version")
-        .map(|v| v.contains("microsoft") || v.contains("WSL"))
-        .unwrap_or(false)
-        || std::env::var_os("WSL_DISTRO_NAME").is_some()
-        || Path::new("/dev/dxg").exists()
+    crate::modules::is_wsl()
 }
 
 /// Checks if a PCI device directory in sysfs is currently in runtime PM suspended state.
@@ -662,10 +658,10 @@ pub fn detect_gpus_lspci() -> Vec<String> {
 
     let mut gpus = Vec::new();
     for class_filter in &["::0300", "::0302", "::0380"] {
-        if let Ok(output) = crate::modules::system_command("lspci")
-            .args(["-mm", "-d", class_filter])
-            .output()
-        {
+        let Some(mut cmd) = crate::modules::command_if_available("lspci") else {
+            break;
+        };
+        if let Ok(output) = cmd.args(["-mm", "-d", class_filter]).output() {
             if output.status.success() {
                 let text = String::from_utf8_lossy(&output.stdout);
                 let parsed = parse_lspci_mm_output(&text);
@@ -786,7 +782,10 @@ pub fn detect_wsl_gpus() -> Vec<String> {
     // 3. Fallback: Query nvidia-smi with name, VRAM and clock speed
     let mut found_dgpu = false;
     for smi_path in &["/usr/lib/wsl/lib/nvidia-smi", "nvidia-smi"] {
-        if let Ok(output) = crate::modules::system_command(smi_path)
+        let Some(mut cmd) = crate::modules::command_if_available(smi_path) else {
+            continue;
+        };
+        if let Ok(output) = cmd
             .args([
                 "--query-gpu=name,memory.total,clocks.max.graphics",
                 "--format=csv,noheader",

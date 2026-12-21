@@ -388,9 +388,7 @@ pub fn probe_upower_battery() -> Option<BatteryInfo> {
 
 #[cfg(not(windows))]
 fn probe_upower_battery_with_ac(ac_online: Option<bool>) -> Option<BatteryInfo> {
-    use crate::modules::system_command;
-
-    let output = system_command("busctl")
+    let output = crate::modules::command_if_available("busctl")?
         .args([
             "get-property",
             "org.freedesktop.UPower",
@@ -419,8 +417,25 @@ fn probe_sysfs_battery() -> Option<BatteryInfo> {
 }
 
 #[cfg(not(windows))]
+fn probe_fresh_battery_with<U, S>(is_wsl: bool, upower: U, sysfs: S) -> Option<BatteryInfo>
+where
+    U: FnOnce() -> Option<BatteryInfo>,
+    S: FnOnce() -> Option<BatteryInfo>,
+{
+    if is_wsl {
+        sysfs().or_else(upower)
+    } else {
+        upower().or_else(sysfs)
+    }
+}
+
+#[cfg(not(windows))]
 fn probe_fresh_battery(ac_online: Option<bool>) -> Option<BatteryInfo> {
-    probe_upower_battery_with_ac(ac_online).or_else(probe_sysfs_battery)
+    probe_fresh_battery_with(
+        crate::modules::is_wsl(),
+        || probe_upower_battery_with_ac(ac_online),
+        probe_sysfs_battery,
+    )
 }
 
 /// Probes real-time battery status using TTL-bounded tmpfs runtime caching:
@@ -840,5 +855,51 @@ mod tests {
     fn test_parse_busctl_upower_output_not_present() {
         let sample = "b false\nd 0.0\nu 0\nx 0\nx 0\n";
         assert_eq!(parse_busctl_upower_output(sample, None), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn test_probe_fresh_battery_order_prefers_sysfs_on_wsl() {
+        let sample = || {
+            Some(BatteryInfo {
+                capacity: 80,
+                status: "AC Connected".to_string(),
+                time_estimate: None,
+            })
+        };
+
+        let mut upower_called = false;
+        let mut sysfs_called = false;
+        let wsl_res = probe_fresh_battery_with(
+            true,
+            || {
+                upower_called = true;
+                sample()
+            },
+            || {
+                sysfs_called = true;
+                sample()
+            },
+        );
+        assert!(wsl_res.is_some());
+        assert!(sysfs_called);
+        assert!(!upower_called);
+
+        let mut linux_upower_called = false;
+        let mut linux_sysfs_called = false;
+        let linux_res = probe_fresh_battery_with(
+            false,
+            || {
+                linux_upower_called = true;
+                sample()
+            },
+            || {
+                linux_sysfs_called = true;
+                sample()
+            },
+        );
+        assert!(linux_res.is_some());
+        assert!(linux_upower_called);
+        assert!(!linux_sysfs_called);
     }
 }

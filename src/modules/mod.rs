@@ -24,44 +24,156 @@ pub mod wm;
 
 use crate::context::FetchContext;
 
+/// Returns `true` when executing inside Windows Subsystem for Linux.
+#[cfg(target_os = "linux")]
+pub fn is_wsl() -> bool {
+    static IS_WSL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IS_WSL.get_or_init(|| {
+        if std::env::var_os("WSL_DISTRO_NAME").is_some()
+            || std::env::var_os("WSL_INTEROP").is_some()
+        {
+            return true;
+        }
+        if let Ok(osrelease) = std::fs::read_to_string("/proc/sys/kernel/osrelease") {
+            if osrelease.contains("microsoft") || osrelease.contains("WSL") {
+                return true;
+            }
+        }
+        std::path::Path::new("/dev/dxg").exists()
+    })
+}
+
+/// Returns `false` on non-Linux platforms.
+#[cfg(not(target_os = "linux"))]
+#[inline]
+pub const fn is_wsl() -> bool {
+    false
+}
+
+#[cfg(unix)]
+const TRUSTED_PATHS: &[&str] = &[
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+    "/usr/local/bin",
+    "/system/bin",
+    "/opt/homebrew/bin",
+    "/run/current-system/sw/bin",
+];
+
+#[cfg(unix)]
+fn is_wsl_windows_mount(dir: &std::path::Path) -> bool {
+    let Some(s) = dir.to_str() else {
+        return false;
+    };
+    let Some(rest) = s.strip_prefix("/mnt/") else {
+        return false;
+    };
+    let bytes = rest.as_bytes();
+    matches!(bytes.first(), Some(b'a'..=b'z' | b'A'..=b'Z'))
+        && matches!(bytes.get(1), None | Some(b'/'))
+}
+
+#[cfg(unix)]
+fn should_skip_wsl_path_dir(dir: &std::path::Path, binary: &str, wsl: bool) -> bool {
+    wsl && !binary.to_ascii_lowercase().ends_with(".exe") && is_wsl_windows_mount(dir)
+}
+
+#[cfg(unix)]
+fn resolve_trusted_path(
+    binary: &str,
+    trusted_dirs: &[&std::path::Path],
+) -> Option<std::path::PathBuf> {
+    let bin_path = std::path::Path::new(binary);
+    if bin_path.is_absolute() || binary.contains(std::path::MAIN_SEPARATOR) {
+        return is_safe_executable(bin_path).then(|| bin_path.to_path_buf());
+    }
+
+    for dir in trusted_dirs {
+        let candidate = dir.join(binary);
+        if is_safe_executable(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn resolve_path_dirs<'a, I>(binary: &str, path_dirs: I, wsl: bool) -> Option<std::path::PathBuf>
+where
+    I: IntoIterator<Item = &'a std::path::Path>,
+{
+    for dir in path_dirs {
+        if !dir.is_absolute()
+            || should_skip_wsl_path_dir(dir, binary, wsl)
+            || is_world_writable_dir(dir)
+        {
+            continue;
+        }
+        let candidate = dir.join(binary);
+        if is_safe_executable(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(all(unix, test))]
+fn resolve_command_path_in(
+    binary: &str,
+    trusted_dirs: &[&std::path::Path],
+    path_dirs: &[std::path::PathBuf],
+    wsl: bool,
+) -> Option<std::path::PathBuf> {
+    if binary.is_empty() {
+        return None;
+    }
+    resolve_trusted_path(binary, trusted_dirs).or_else(|| {
+        resolve_path_dirs(
+            binary,
+            path_dirs.iter().map(std::path::PathBuf::as_path),
+            wsl,
+        )
+    })
+}
+
+#[cfg(unix)]
+fn resolve_command_path(binary: &str) -> Option<std::path::PathBuf> {
+    if binary.is_empty() {
+        return None;
+    }
+
+    let trusted: Vec<&std::path::Path> = TRUSTED_PATHS.iter().map(std::path::Path::new).collect();
+    if let Some(found) = resolve_trusted_path(binary, &trusted) {
+        return Some(found);
+    }
+
+    let paths = std::env::var_os("PATH")?;
+    let wsl = is_wsl();
+    let split: Vec<std::path::PathBuf> = std::env::split_paths(&paths).collect();
+    resolve_path_dirs(binary, split.iter().map(std::path::PathBuf::as_path), wsl)
+}
+
+/// Returns a `Command` only when `binary` resolves to a safe executable,
+/// skipping non-existent binary spawns and WSL `/mnt/<drive>` scans for Linux tools.
+pub fn command_if_available(binary: &str) -> Option<std::process::Command> {
+    #[cfg(unix)]
+    {
+        resolve_command_path(binary).map(std::process::Command::new)
+    }
+    #[cfg(not(unix))]
+    {
+        Some(system_command(binary))
+    }
+}
+
 /// Creates a `std::process::Command` using a trusted canonical system path on Unix
 /// or validated absolute `$PATH` entries (blocking `.` / relative / world-writable lookups) (F3).
 pub fn system_command(binary: &str) -> std::process::Command {
-    let bin_path = std::path::Path::new(binary);
-    if bin_path.is_absolute() || binary.contains(std::path::MAIN_SEPARATOR) {
-        return std::process::Command::new(binary);
-    }
-
     #[cfg(unix)]
-    {
-        const TRUSTED_PATHS: &[&str] = &[
-            "/usr/bin",
-            "/bin",
-            "/usr/sbin",
-            "/sbin",
-            "/usr/local/bin",
-            "/system/bin",
-            "/opt/homebrew/bin",
-            "/run/current-system/sw/bin",
-        ];
-        for dir in TRUSTED_PATHS {
-            let full_path = std::path::Path::new(dir).join(binary);
-            if is_safe_executable(&full_path) {
-                return std::process::Command::new(full_path);
-            }
-        }
-
-        if let Some(paths) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&paths) {
-                if !dir.is_absolute() || is_world_writable_dir(&dir) {
-                    continue;
-                }
-                let candidate = dir.join(binary);
-                if is_safe_executable(&candidate) {
-                    return std::process::Command::new(candidate);
-                }
-            }
-        }
+    if let Some(resolved) = resolve_command_path(binary) {
+        return std::process::Command::new(resolved);
     }
 
     std::process::Command::new(binary)
@@ -489,5 +601,77 @@ mod tests {
         assert!(outputs.is_empty());
         assert_eq!(timings.len(), 1);
         assert_eq!(timings[0].0, ModuleId::Disk);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_wsl_windows_mount_path_detection() {
+        use std::path::Path;
+
+        assert!(is_wsl_windows_mount(Path::new("/mnt/c")));
+        assert!(is_wsl_windows_mount(Path::new("/mnt/c/WINDOWS/system32")));
+        assert!(is_wsl_windows_mount(Path::new("/mnt/D/Apps")));
+        assert!(!is_wsl_windows_mount(Path::new("/mnt/wsl")));
+        assert!(!is_wsl_windows_mount(Path::new("/mnt/wslg")));
+        assert!(!is_wsl_windows_mount(Path::new("/mnt/backup/bin")));
+        assert!(!is_wsl_windows_mount(Path::new("/usr/bin")));
+        assert!(!is_wsl_windows_mount(Path::new("/mnt")));
+
+        assert!(should_skip_wsl_path_dir(
+            Path::new("/mnt/c/WINDOWS/system32"),
+            "xrandr",
+            true
+        ));
+        assert!(!should_skip_wsl_path_dir(
+            Path::new("/mnt/c/WINDOWS/system32"),
+            "wsl.exe",
+            true
+        ));
+        assert!(!should_skip_wsl_path_dir(
+            Path::new("/mnt/c/WINDOWS/system32"),
+            "WSL.EXE",
+            true
+        ));
+        assert!(!should_skip_wsl_path_dir(
+            Path::new("/mnt/c/WINDOWS/system32"),
+            "xrandr",
+            false
+        ));
+        assert!(!should_skip_wsl_path_dir(
+            Path::new("/usr/bin"),
+            "xrandr",
+            true
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_resolve_command_path_and_command_if_available() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let trusted = tmp.path().join("trusted");
+        let path_dir = tmp.path().join("custom");
+        std::fs::create_dir_all(&trusted).unwrap();
+        std::fs::create_dir_all(&path_dir).unwrap();
+
+        let bin = path_dir.join("kk_test_bin");
+        std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&bin, perms).unwrap();
+
+        let trusted_dirs = [trusted.as_path()];
+        let path_dirs = [path_dir.clone()];
+
+        assert_eq!(
+            resolve_command_path_in("kk_test_bin", &trusted_dirs, &path_dirs, true),
+            Some(bin)
+        );
+        assert_eq!(
+            resolve_command_path_in("kk_missing_xyz", &trusted_dirs, &path_dirs, true),
+            None
+        );
+        assert!(command_if_available("kkfetch_definitely_missing_binary_999").is_none());
     }
 }

@@ -187,9 +187,8 @@ pub fn detect_de_version(de_name: &str) -> Option<String> {
             } else {
                 None
             }
-        } else if let Ok(out) = crate::modules::system_command("gnome-shell")
-            .arg("--version")
-            .output()
+        } else if let Some(out) = crate::modules::command_if_available("gnome-shell")
+            .and_then(|mut c| c.arg("--version").output().ok())
         {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout);
@@ -203,9 +202,8 @@ pub fn detect_de_version(de_name: &str) -> Option<String> {
     } else if lower.contains("kde") || lower.contains("plasma") {
         if let Ok(ver) = std::env::var("KDE_SESSION_VERSION") {
             Some(ver)
-        } else if let Ok(out) = crate::modules::system_command("plasmashell")
-            .arg("--version")
-            .output()
+        } else if let Some(out) = crate::modules::command_if_available("plasmashell")
+            .and_then(|mut c| c.arg("--version").output().ok())
         {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout);
@@ -217,9 +215,8 @@ pub fn detect_de_version(de_name: &str) -> Option<String> {
             None
         }
     } else if lower.contains("xfce") {
-        if let Ok(out) = crate::modules::system_command("xfce4-session")
-            .arg("--version")
-            .output()
+        if let Some(out) = crate::modules::command_if_available("xfce4-session")
+            .and_then(|mut c| c.arg("--version").output().ok())
         {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout);
@@ -234,9 +231,8 @@ pub fn detect_de_version(de_name: &str) -> Option<String> {
             None
         }
     } else if lower.contains("mate") {
-        if let Ok(out) = crate::modules::system_command("mate-session")
-            .arg("--version")
-            .output()
+        if let Some(out) = crate::modules::command_if_available("mate-session")
+            .and_then(|mut c| c.arg("--version").output().ok())
         {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout);
@@ -248,9 +244,8 @@ pub fn detect_de_version(de_name: &str) -> Option<String> {
             None
         }
     } else if lower.contains("cinnamon") {
-        if let Ok(out) = crate::modules::system_command("cinnamon")
-            .arg("--version")
-            .output()
+        if let Some(out) = crate::modules::command_if_available("cinnamon")
+            .and_then(|mut c| c.arg("--version").output().ok())
         {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout);

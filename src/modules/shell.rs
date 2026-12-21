@@ -98,7 +98,7 @@ fn get_shell_cli_version(shell_name: &str) -> Option<String> {
         }
     }
 
-    let output = crate::modules::system_command(shell_name)
+    let output = crate::modules::command_if_available(shell_name)?
         .arg("--version")
         .output()
         .ok()?;
