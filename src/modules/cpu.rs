@@ -298,21 +298,26 @@ pub fn get_cpu_info() -> Option<CpuInfo> {
 pub fn get_cpu_info() -> Option<CpuInfo> {
     use crate::modules::win_util::ffi;
     let cpu0_key = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
-    let model = ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, cpu0_key, "ProcessorNameString")
-        .unwrap_or_else(|| "Unknown CPU".to_string());
-    let mhz = ffi::reg_read_u32(ffi::HKEY_LOCAL_MACHINE, cpu0_key, "~MHz");
-
-    let subkeys = ffi::reg_enum_subkeys(
-        ffi::HKEY_LOCAL_MACHINE,
-        "HARDWARE\\DESCRIPTION\\System\\CentralProcessor",
-    );
-    let cores = if !subkeys.is_empty() {
-        subkeys.len()
+    let (model, mhz) = if let Some(hkey) = ffi::reg_open_key(ffi::HKEY_LOCAL_MACHINE, cpu0_key) {
+        let model = ffi::reg_query_string(hkey, "ProcessorNameString")
+            .unwrap_or_else(|| "Unknown CPU".to_string());
+        let mhz = ffi::reg_query_u32(hkey, "~MHz");
+        ffi::reg_close_key(hkey);
+        (model, mhz)
     } else {
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
+        ("Unknown CPU".to_string(), None)
     };
+
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or_else(|_| {
+            ffi::reg_enum_subkeys(
+                ffi::HKEY_LOCAL_MACHINE,
+                "HARDWARE\\DESCRIPTION\\System\\CentralProcessor",
+            )
+            .len()
+            .max(1)
+        });
 
     Some(format_windows_cpu_info(&model, mhz, cores))
 }

@@ -62,31 +62,40 @@ pub fn get_disk_usage(path: &str) -> Option<DiskUsage> {
     }
 }
 
-/// Queries filesystem storage capacity and usage on Windows via GetDiskFreeSpaceExW.
 #[cfg(windows)]
-pub fn get_disk_usage(path: &str) -> Option<DiskUsage> {
-    let path_str = if path.is_empty() || path == "/" {
-        "C:\\".to_string()
-    } else if path.ends_with('\\') || path.ends_with('/') {
+fn with_windows_root_wide<T>(path: &str, f: impl FnOnce(*const u16) -> T) -> T {
+    if path.is_empty() || path == "/" {
+        return crate::modules::win_util::ffi::with_wide_str("C:\\", f);
+    }
+    if !path.contains('/') && path.ends_with('\\') {
+        return crate::modules::win_util::ffi::with_wide_str(path, f);
+    }
+    let normalized = if path.ends_with('\\') || path.ends_with('/') {
         path.replace('/', "\\")
     } else {
         format!("{}\\", path.replace('/', "\\"))
     };
-    let wide: Vec<u16> = path_str.encode_utf16().chain(std::iter::once(0)).collect();
+    crate::modules::win_util::ffi::with_wide_str(&normalized, f)
+}
 
-    // SAFETY: wide is a null-terminated UTF-16 string representing a valid drive path.
-    // Out parameters are valid mutable references to u64 values.
+/// Queries filesystem storage capacity and usage on Windows via GetDiskFreeSpaceExW.
+#[cfg(windows)]
+pub fn get_disk_usage(path: &str) -> Option<DiskUsage> {
+    // SAFETY: with_windows_root_wide supplies a valid null-terminated UTF-16 drive path, and all
+    // out parameters are valid mutable references to u64 values.
     unsafe {
         let mut free_avail: u64 = 0;
         let mut total: u64 = 0;
         let mut free_total: u64 = 0;
-        if crate::modules::win_util::ffi::GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut free_avail,
-            &mut total,
-            &mut free_total,
-        ) != 0
-        {
+        let ok = with_windows_root_wide(path, |wide| {
+            crate::modules::win_util::ffi::GetDiskFreeSpaceExW(
+                wide,
+                &mut free_avail,
+                &mut total,
+                &mut free_total,
+            )
+        });
+        if ok != 0 {
             if total == 0 {
                 return None;
             }
@@ -302,29 +311,23 @@ pub fn get_fs_type_for_path(target: &str) -> Option<String> {
 #[cfg(windows)]
 pub fn get_volume_fs_type(path: &str) -> Option<String> {
     use crate::modules::win_util::ffi;
-    let root_path = if path.is_empty() || path == "/" {
-        "C:\\".to_string()
-    } else if path.ends_with('\\') || path.ends_with('/') {
-        path.replace('/', "\\")
-    } else {
-        format!("{}\\", path.replace('/', "\\"))
-    };
-    let wide: Vec<u16> = root_path.encode_utf16().chain(std::iter::once(0)).collect();
     let mut fs_name_buf = [0u16; 256];
-    // SAFETY: wide is a null-terminated UTF-16 volume path. fs_name_buf has capacity of 256 u16 elements
-    // which GetVolumeInformationW safely writes into up to fs_name_buf.len() elements.
+    // SAFETY: with_windows_root_wide provides a valid null-terminated UTF-16 volume path, and
+    // GetVolumeInformationW writes at most fs_name_buf.len() code units into fs_name_buf.
     unsafe {
-        if ffi::GetVolumeInformationW(
-            wide.as_ptr(),
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            fs_name_buf.as_mut_ptr(),
-            fs_name_buf.len() as u32,
-        ) != 0
-        {
+        let ok = with_windows_root_wide(path, |wide| {
+            ffi::GetVolumeInformationW(
+                wide,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                fs_name_buf.as_mut_ptr(),
+                fs_name_buf.len() as u32,
+            )
+        });
+        if ok != 0 {
             let len = fs_name_buf.iter().position(|&c| c == 0).unwrap_or(0);
             if len > 0 {
                 return Some(String::from_utf16_lossy(&fs_name_buf[..len]));
@@ -564,12 +567,12 @@ pub fn get_all_disks_filtered(_all_disks: bool) -> Vec<PartitionEntry> {
     for i in 0..26 {
         if (drives_mask & (1 << i)) != 0 {
             let drive_letter = (b'A' + i) as char;
-            let root_path = format!("{}:\\", drive_letter);
-            let wide: Vec<u16> = root_path.encode_utf16().chain(std::iter::once(0)).collect();
-            // SAFETY: wide is a null-terminated UTF-16 root path string.
-            let drive_type = unsafe { ffi::GetDriveTypeW(wide.as_ptr()) };
+            let root_buf = [drive_letter as u16, b':' as u16, b'\\' as u16, 0];
+            // SAFETY: root_buf is a null-terminated UTF-16 drive root string (`X:\`).
+            let drive_type = unsafe { ffi::GetDriveTypeW(root_buf.as_ptr()) };
             // DRIVE_REMOVABLE = 2, DRIVE_FIXED = 3
             if drive_type == 2 || drive_type == 3 {
+                let root_path = format!("{}:\\", drive_letter);
                 if let Some(usage) = get_disk_usage(&root_path) {
                     let fs_type =
                         get_volume_fs_type(&root_path).unwrap_or_else(|| "NTFS".to_string());

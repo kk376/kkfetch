@@ -262,17 +262,22 @@ pub fn detect_windows_shell_from_env(env_vars: &[(&str, &str)]) -> String {
 pub fn detect_shell() -> Option<String> {
     use crate::modules::win_util::ffi;
 
-    // 1. Traverse process parent chain to identify the active interactive shell
-    let chain = ffi::get_parent_process_chain(5);
-    for (_pid, name) in &chain {
-        let lower = name.to_lowercase();
+    // 1. Walk only direct parent handles first (stopping on the first interactive shell match)
+    if let Some(shell) = ffi::find_in_parent_process_chain(5, |_pid, name| {
+        let lower = name.to_ascii_lowercase();
         let clean = lower.trim_end_matches(".exe");
 
         if clean == "cmd" {
             let key = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
-            let build = ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, key, "CurrentBuildNumber")
-                .or_else(|| ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, key, "CurrentBuild"));
-            let ubr = ffi::reg_read_u32(ffi::HKEY_LOCAL_MACHINE, key, "UBR");
+            let (build, ubr) = if let Some(hkey) = ffi::reg_open_key(ffi::HKEY_LOCAL_MACHINE, key) {
+                let build = ffi::reg_query_string(hkey, "CurrentBuildNumber")
+                    .or_else(|| ffi::reg_query_string(hkey, "CurrentBuild"));
+                let ubr = ffi::reg_query_u32(hkey, "UBR");
+                ffi::reg_close_key(hkey);
+                (build, ubr)
+            } else {
+                (None, None)
+            };
 
             if let Some(b) = build {
                 if let Some(u) = ubr {
@@ -307,6 +312,9 @@ pub fn detect_shell() -> Option<String> {
         if is_known_shell(clean) {
             return Some(clean.to_string());
         }
+        None
+    }) {
+        return Some(shell);
     }
 
     // 2. Fallback to environment variables

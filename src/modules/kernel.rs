@@ -74,15 +74,22 @@ pub fn get_uname_info() -> Option<UnameInfo> {
 pub fn get_uname_info() -> Option<UnameInfo> {
     use crate::modules::win_util::ffi;
     let key = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
-    let major = ffi::reg_read_u32(ffi::HKEY_LOCAL_MACHINE, key, "CurrentMajorVersionNumber");
-    let minor = ffi::reg_read_u32(ffi::HKEY_LOCAL_MACHINE, key, "CurrentMinorVersionNumber");
-    let current_version = if let (Some(maj), Some(min)) = (major, minor) {
-        Some(format!("{}.{}", maj, min))
-    } else {
-        ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, key, "CurrentVersion")
-    };
-    let build_number = ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, key, "CurrentBuildNumber")
-        .or_else(|| ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, key, "CurrentBuild"));
+    let (current_version, build_number) =
+        if let Some(hkey) = ffi::reg_open_key(ffi::HKEY_LOCAL_MACHINE, key) {
+            let major = ffi::reg_query_u32(hkey, "CurrentMajorVersionNumber");
+            let minor = ffi::reg_query_u32(hkey, "CurrentMinorVersionNumber");
+            let cur_ver = if let (Some(maj), Some(min)) = (major, minor) {
+                Some(format!("{}.{}", maj, min))
+            } else {
+                ffi::reg_query_string(hkey, "CurrentVersion")
+            };
+            let build = ffi::reg_query_string(hkey, "CurrentBuildNumber")
+                .or_else(|| ffi::reg_query_string(hkey, "CurrentBuild"));
+            ffi::reg_close_key(hkey);
+            (cur_ver, build)
+        } else {
+            (None, None)
+        };
 
     let kernel_release =
         parse_windows_kernel_info(current_version.as_deref(), build_number.as_deref());

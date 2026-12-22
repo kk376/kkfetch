@@ -402,6 +402,7 @@ pub struct ModuleRegistry {
     collectors: Vec<Box<dyn Collector>>,
 }
 
+#[cfg(not(windows))]
 fn is_fast_module(id: ModuleId) -> bool {
     matches!(
         id,
@@ -428,6 +429,11 @@ fn is_fast_module(id: ModuleId) -> bool {
             | ModuleId::Plugin
             | ModuleId::Colors
     )
+}
+
+#[cfg(windows)]
+fn is_fast_module(id: ModuleId) -> bool {
+    !matches!(id, ModuleId::Packages | ModuleId::LocalIp)
 }
 
 impl ModuleRegistry {
@@ -494,15 +500,15 @@ impl ModuleRegistry {
                     ),
                 }
 
-                let mut tasks = Vec::with_capacity(active.len());
+                let mut tasks: Vec<Option<Task<'_>>> = (0..active.len()).map(|_| None).collect();
+                let mut fast_indices = Vec::with_capacity(active.len());
 
-                for &module_id in active {
+                // Pass 1: spawn slow/concurrent collectors first so background work (e.g. Packages, LocalIp)
+                // starts immediately before fast calling-thread collectors execute.
+                for (idx, &module_id) in active.iter().enumerate() {
                     if let Some(collector) = self.collectors.iter().find(|c| c.id() == module_id) {
                         if is_fast_module(module_id) {
-                            let start = std::time::Instant::now();
-                            let outputs = collector.collect_multiple(ctx);
-                            let elapsed = start.elapsed();
-                            tasks.push(Task::Direct(outputs, module_id, elapsed));
+                            fast_indices.push((idx, module_id, collector));
                         } else {
                             let handle = s.spawn(move || {
                                 let start = std::time::Instant::now();
@@ -510,13 +516,25 @@ impl ModuleRegistry {
                                 let elapsed = start.elapsed();
                                 (outputs, module_id, elapsed)
                             });
-                            tasks.push(Task::Spawned(module_id, handle));
+                            tasks[idx] = Some(Task::Spawned(module_id, handle));
                         }
                     }
                 }
 
+                // Pass 2: run fast in-memory / local Win32/proc collectors while spawned workers run.
+                for (idx, module_id, collector) in fast_indices {
+                    let start = std::time::Instant::now();
+                    let outputs = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        collector.collect_multiple(ctx)
+                    }))
+                    .unwrap_or_default();
+                    let elapsed = start.elapsed();
+                    tasks[idx] = Some(Task::Direct(outputs, module_id, elapsed));
+                }
+
                 tasks
                     .into_iter()
+                    .flatten()
                     .map(|task| match task {
                         Task::Direct(outs, mod_id, dur) => (outs, mod_id, dur),
                         Task::Spawned(mod_id, h) => h
@@ -601,6 +619,34 @@ mod tests {
         assert!(outputs.is_empty());
         assert_eq!(timings.len(), 1);
         assert_eq!(timings[0].0, ModuleId::Disk);
+    }
+
+    #[test]
+    fn test_collect_all_timed_preserves_active_module_order() {
+        let registry = ModuleRegistry::new();
+        let cli = Cli {
+            modules: Some(vec![
+                "title".to_string(),
+                "packages".to_string(),
+                "os".to_string(),
+                "localip".to_string(),
+                "uptime".to_string(),
+            ]),
+            ..Default::default()
+        };
+        let ctx = FetchContext::new(&cli);
+        let (_outputs, timings) = registry.collect_all_timed(&ctx);
+        let ids: Vec<ModuleId> = timings.into_iter().map(|(id, _)| id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                ModuleId::Title,
+                ModuleId::Packages,
+                ModuleId::Os,
+                ModuleId::LocalIp,
+                ModuleId::Uptime,
+            ]
+        );
     }
 
     #[cfg(unix)]

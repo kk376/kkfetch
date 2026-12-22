@@ -306,12 +306,19 @@ pub fn detect_os() -> OsInfo {
 pub fn detect_os() -> OsInfo {
     use crate::modules::win_util::ffi;
     let key = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
-    let product_name = ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, key, "ProductName")
-        .unwrap_or_else(|| "Windows".to_string());
-    let display_version = ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, key, "DisplayVersion")
-        .or_else(|| ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, key, "ReleaseId"));
-    let build_number = ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, key, "CurrentBuildNumber")
-        .or_else(|| ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, key, "CurrentBuild"));
+    let (product_name, display_version, build_number) =
+        if let Some(hkey) = ffi::reg_open_key(ffi::HKEY_LOCAL_MACHINE, key) {
+            let prod =
+                ffi::reg_query_string(hkey, "ProductName").unwrap_or_else(|| "Windows".to_string());
+            let disp = ffi::reg_query_string(hkey, "DisplayVersion")
+                .or_else(|| ffi::reg_query_string(hkey, "ReleaseId"));
+            let build = ffi::reg_query_string(hkey, "CurrentBuildNumber")
+                .or_else(|| ffi::reg_query_string(hkey, "CurrentBuild"));
+            ffi::reg_close_key(hkey);
+            (prod, disp, build)
+        } else {
+            ("Windows".to_string(), None, None)
+        };
 
     parse_windows_os_info(
         &product_name,
@@ -527,12 +534,12 @@ pub fn detect_host() -> Option<String> {
 pub fn detect_host() -> Option<String> {
     use crate::modules::win_util::ffi;
     let bios_key = "HARDWARE\\DESCRIPTION\\System\\BIOS";
-    let product = ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, bios_key, "SystemProductName")
-        .or_else(|| ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, bios_key, "BaseBoardProduct"));
-    let manufacturer =
-        ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, bios_key, "SystemManufacturer").or_else(
-            || ffi::reg_read_string(ffi::HKEY_LOCAL_MACHINE, bios_key, "BaseBoardManufacturer"),
-        );
+    let hkey = ffi::reg_open_key(ffi::HKEY_LOCAL_MACHINE, bios_key)?;
+    let product = ffi::reg_query_string(hkey, "SystemProductName")
+        .or_else(|| ffi::reg_query_string(hkey, "BaseBoardProduct"));
+    let manufacturer = ffi::reg_query_string(hkey, "SystemManufacturer")
+        .or_else(|| ffi::reg_query_string(hkey, "BaseBoardManufacturer"));
+    ffi::reg_close_key(hkey);
 
     if let Some(prod) = product {
         let lower = prod.to_lowercase();
