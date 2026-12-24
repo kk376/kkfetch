@@ -611,13 +611,18 @@ pub fn count_choco() -> Option<usize> {
             return Some(c);
         }
     }
+    let mut probed_program_data = false;
     if let Ok(all_users) =
         std::env::var("ALLUSERSPROFILE").or_else(|_| std::env::var("ProgramData"))
     {
+        probed_program_data = all_users.eq_ignore_ascii_case("C:\\ProgramData");
         let lib = Path::new(&all_users).join("chocolatey").join("lib");
         if let Some(c) = count_choco_from_dir(&lib) {
             return Some(c);
         }
+    }
+    if probed_program_data {
+        return None;
     }
     count_choco_from_dir(Path::new("C:\\ProgramData\\chocolatey\\lib"))
 }
@@ -705,30 +710,33 @@ pub fn count_npm() -> Option<usize> {
         }
     }
 
-    let standard_paths = [
-        Path::new("/usr/lib/node_modules"),
-        Path::new("/usr/local/lib/node_modules"),
-    ];
-    for p in &standard_paths {
-        if let Some(c) = count_npm_from_dir(p) {
-            return Some(c);
-        }
-    }
-
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        let home_path = Path::new(&home);
-        let user_npm = home_path.join(".npm-global/lib/node_modules");
-        if let Some(c) = count_npm_from_dir(&user_npm) {
-            return Some(c);
+    #[cfg(not(windows))]
+    {
+        let standard_paths = [
+            Path::new("/usr/lib/node_modules"),
+            Path::new("/usr/local/lib/node_modules"),
+        ];
+        for p in &standard_paths {
+            if let Some(c) = count_npm_from_dir(p) {
+                return Some(c);
+            }
         }
 
-        let nvm_versions = home_path.join(".nvm/versions/node");
-        if let Ok(versions) = fs::read_dir(nvm_versions) {
-            for ver in versions.flatten() {
-                if ver.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                    let nvm_modules = ver.path().join("lib").join("node_modules");
-                    if let Some(c) = count_npm_from_dir(&nvm_modules) {
-                        return Some(c);
+        if let Ok(home) = std::env::var("HOME") {
+            let home_path = Path::new(&home);
+            let user_npm = home_path.join(".npm-global/lib/node_modules");
+            if let Some(c) = count_npm_from_dir(&user_npm) {
+                return Some(c);
+            }
+
+            let nvm_versions = home_path.join(".nvm/versions/node");
+            if let Ok(versions) = fs::read_dir(nvm_versions) {
+                for ver in versions.flatten() {
+                    if ver.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                        let nvm_modules = ver.path().join("lib").join("node_modules");
+                        if let Some(c) = count_npm_from_dir(&nvm_modules) {
+                            return Some(c);
+                        }
                     }
                 }
             }
@@ -782,7 +790,8 @@ pub fn count_pip() -> Option<usize> {
         }
     }
 
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+    #[cfg(not(windows))]
+    if let Ok(home) = std::env::var("HOME") {
         let py_local = Path::new(&home).join(".local").join("lib");
         if let Ok(entries) = fs::read_dir(py_local) {
             for entry in entries.flatten() {

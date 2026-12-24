@@ -266,25 +266,24 @@ pub fn detect_terminal() -> Option<String> {
         return Some(term);
     }
 
-    // Check parent process chain for terminal emulator
-    let chain = ffi::get_parent_process_chain(5);
-    for (_pid, name) in &chain {
-        let lower = name.to_lowercase();
+    // Check parent process chain for terminal emulator (stopping on first match)
+    if let Some(term) = ffi::find_in_parent_process_chain(5, |_pid, name| {
+        let lower = name.to_ascii_lowercase();
         if lower.contains("windowsterminal") {
-            return Some("Windows Terminal".to_string());
+            Some("Windows Terminal")
+        } else if lower.contains("alacritty") {
+            Some("Alacritty")
+        } else if lower.contains("wezterm") {
+            Some("WezTerm")
+        } else if lower.contains("code") {
+            Some("Visual Studio Code")
+        } else if lower.contains("mintty") {
+            Some("MinTTY")
+        } else {
+            None
         }
-        if lower.contains("alacritty") {
-            return Some("Alacritty".to_string());
-        }
-        if lower.contains("wezterm") {
-            return Some("WezTerm".to_string());
-        }
-        if lower.contains("code") {
-            return Some("Visual Studio Code".to_string());
-        }
-        if lower.contains("mintty") {
-            return Some("MinTTY".to_string());
-        }
+    }) {
+        return Some(term.to_string());
     }
 
     Some("Console Window Host (ConHost)".to_string())
