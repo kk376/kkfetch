@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Performance
+- **WSL & Windows Latency**: Skipped Windows `/mnt/<drive>` 9p `PATH` scans and redundant probe spawns under WSL (`#13`), replaced Windows `CreateToolhelp32Snapshot` parent walks with `NtQueryInformationProcess`, and overlapped Windows collectors (`#14`).
+
+### Fixed
+- **WSL Disk Filtering & Portability**: Filtered WSL kernel headers and enforced mount prefix boundaries (`#11`), made `modules::plugin` unit tests portable on native Windows hosts without MSYS tools on `PATH`, and added a Fedora 45 WSL `os-release` fixture (`#12`).
+
+### CI & Dependencies
+- **Workflow Modernization**: Switched macOS test and release runners to `macos-15-intel` (`#15`), migrated from EOL `rustsec/audit-check` to `rustsec/actions/cargo-audit-install`, upgraded GitHub Actions to Node 24-compatible majors (`checkout@v7`, `upload-artifact@v7`, `download-artifact@v8`, `action-gh-release@v3`), added `x86_64-pc-windows-gnu` to `deny.toml`, and updated compatible lockfile dependencies without duplicating `windows-sys`.
+
 ## [0.29.0] - 2026-11-28
 
 ### Fixed
