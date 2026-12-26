@@ -257,7 +257,12 @@ mod tests {
 
     #[test]
     fn test_execute_plugin_command_echo() {
-        let out = execute_plugin_command("TestEcho", "echo HelloFerris").unwrap();
+        #[cfg(unix)]
+        let command = "echo HelloFerris";
+        #[cfg(windows)]
+        let command = "cmd /D /C echo HelloFerris";
+
+        let out = execute_plugin_command("TestEcho", command).unwrap();
         assert_eq!(out.label, "TestEcho");
         assert_eq!(out.value, "HelloFerris");
         assert_eq!(out.id, ModuleId::Plugin);
@@ -305,8 +310,17 @@ mod tests {
 
     #[test]
     fn test_execute_plugin_command_no_shell_metachar_interpretation() {
-        let out = execute_plugin_command("EchoLiteral", "printf %s $(id)").unwrap();
-        assert_eq!(out.value, "$(id)");
-        assert!(execute_plugin_command("Chained", "/bin/true && echo pwned").is_none());
+        #[cfg(unix)]
+        {
+            let out = execute_plugin_command("EchoLiteral", "printf %s $(id)").unwrap();
+            assert_eq!(out.value, "$(id)");
+            assert!(execute_plugin_command("Chained", "/bin/true && echo pwned").is_none());
+        }
+        #[cfg(windows)]
+        {
+            let out = execute_plugin_command("EchoLiteral", "cmd /D /C echo $(id)").unwrap();
+            assert_eq!(out.value, "$(id)");
+            assert!(execute_plugin_command("Chained", "where /Q cmd && echo pwned").is_none());
+        }
     }
 }
